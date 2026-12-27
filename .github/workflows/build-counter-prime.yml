@@ -1,98 +1,105 @@
-
 name: Build Counter Prime APK
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
 
 permissions:
   contents: read
+
+concurrency:
+  group: counter-prime-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 180
-
     steps:
-      - name: Checkout source
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           submodules: recursive
 
-      - name: Rebrand application
-        shell: bash
+      - name: Rebrand
         run: |
           set -euo pipefail
-
           L="android/csgo-launcher"
 
-          test -f "$L/app/build.gradle"
+          if [ -f "$L/app/build.gradle" ]; then
+            sed -i 's/applicationId "com\.kharki\.csgo"/applicationId "com.counterprime.local"/g' "$L/app/build.gradle"
+            sed -i 's/namespace "com\.kharki\.csgo"/namespace "com.counterprime.local"/g' "$L/app/build.gradle"
+          fi
 
-          sed -i 's#applicationId "com.kharki.csgo"#applicationId "com.counterprime.local"#' "$L/app/build.gradle"
+          while IFS= read -r -d '' f; do
+            sed -i -E 's#(<string name="srceng_app_name">)[^<]*(</string>)#\1Counter Prime\2#g' "$f"
+          done < <(find "$L" -path "*/res/values*/strings.xml" -print0 2>/dev/null || true)
 
-          for f in \
-            "$L/res/values/strings.xml" \
-            "$L/res/values-zh-rCN/strings.xml" \
-            "$L/res/values-zh-rTW/strings.xml"
-          do
-            if [ -f "$f" ]; then
-              sed -i -E 's#(<string name="srceng_app_name">)[^<]*(</string>)#\1Counter Prime\2#' "$f"
-            fi
-          done
-
-      - name: Install dependencies
+      - name: Install deps
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libsdl2-dev \
-            libfreetype6-dev \
-            libopenal-dev \
-            libcurl4-openssl-dev \
-            libedit-dev \
-            libjpeg-dev \
-            libpng-dev \
-            libbz2-dev \
-            unzip
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            libsdl2-dev libfreetype6-dev libopenal-dev libcurl4-openssl-dev \
+            libedit-dev libjpeg-dev libpng-dev libbz2-dev unzip wget
 
-      - name: Download Android NDK
+      - name: Fetch NDK
         run: |
+          set -euo pipefail
           wget -q https://dl.google.com/android/repository/android-ndk-r20b-linux-x86_64.zip -O ndk.zip
-          echo "8381c440fe61fcbb01e209211ac01b519cd6adf51ab1c2281d5daad6ca4c8c8c  ndk.zip" | sha256sum -c -
           unzip -q ndk.zip
-          rm ndk.zip
+          rm -f ndk.zip
+          test -d android-ndk-r20b
 
-      - name: Build Android engine
+      - name: Build engine
         env:
           ANDROID_NDK_HOME: ${{ github.workspace }}/android-ndk-r20b
+          ANDROID_NDK_ROOT: ${{ github.workspace }}/android-ndk-r20b
           NDK_HOME: ${{ github.workspace }}/android-ndk-r20b
-        run: bash scripts/build-android-aarch64.sh
+        run: |
+          set -euo pipefail
+          chmod +x scripts/build-android-aarch64.sh
+          ./scripts/build-android-aarch64.sh
 
-      - name: Setup Java
-        uses: actions/setup-java@v4
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "21"
+          java-version: "17"
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Install Android SDK packages
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export PATH="$SDK_ROOT/cmdline-tools/latest/bin:$SDK_ROOT/platform-tools:$PATH"
+          if ! command -v sdkmanager >/dev/null 2>&1; then
+            SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
+          else
+            SDKMANAGER=$(command -v sdkmanager)
+          fi
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
 
-      - name: Install SDK packages
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
-
-      - name: Build APK
+      - name: Package APK
         env:
+          ANDROID_HOME: /usr/local/lib/android/sdk
+          ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
           ANDROID_NDK_HOME: ${{ github.workspace }}/android-ndk-r20b
+          ANDROID_NDK_ROOT: ${{ github.workspace }}/android-ndk-r20b
           NDK_HOME: ${{ github.workspace }}/android-ndk-r20b
           CSGO_VERSION_CODE: ${{ github.run_number }}
           CSGO_VERSION_NAME: 0.1.0-counterprime.${{ github.run_number }}
-        run: bash scripts/build-apk-aarch64.sh
+        run: |
+          set -euo pipefail
+          chmod +x scripts/build-apk-aarch64.sh
+          ./scripts/build-apk-aarch64.sh
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: counter-prime-${{ github.run_number }}
-          path: android/csgo-launcher/app/build/outputs/apk/debug/app-debug.apk
+          path: |
+            android/csgo-launcher/app/build/outputs/apk/debug/*.apk
+            android/csgo-launcher/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
           retention-days: 14

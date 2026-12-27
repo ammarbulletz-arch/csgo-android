@@ -1,0 +1,102 @@
+From e1520168ed3aa510694aa092f0b6e2e4a6bc7c87 Mon Sep 17 00:00:00 2001
+From: local <local@example.com>
+Date: Sun, 27 Dec 2026 18:16:18 +0000
+Subject: [PATCH] Add Counter Prime build workflow with automatic rebrand
+
+---
+ .github/workflows/build-counter-prime.yml | 83 +++++++++++++++++++++++
+ 1 file changed, 83 insertions(+)
+ create mode 100644 .github/workflows/build-counter-prime.yml
+
+diff --git a/.github/workflows/build-counter-prime.yml b/.github/workflows/build-counter-prime.yml
+new file mode 100644
+index 00000000..ee248dcf
+--- /dev/null
++++ b/.github/workflows/build-counter-prime.yml
+@@ -0,0 +1,83 @@
++name: Build Counter Prime APK (arm64)
++
++# Rebrand paparan + applicationId secara automatik, kemudian build APK debug.
++# Tidak menukar namespace, nama fungsi JNI, nama .so, folder csgo/, atau fail lesen.
++
++on:
++  workflow_dispatch:
++
++permissions:
++  contents: read
++
++jobs:
++  build:
++    runs-on: ubuntu-latest
++    timeout-minutes: 180
++
++    steps:
++      - uses: actions/checkout@v4
++        with:
++          submodules: recursive
++
++      - name: Rebrand ke Counter Prime
++        run: |
++          L=android/csgo-launcher
++          sed -i 's#applicationId "com.kharki.csgo"#applicationId "com.counterprime.local"#' "$L/app/build.gradle"
++          for f in "$L/res/values/strings.xml" "$L/res/values-zh-rCN/strings.xml" "$L/res/values-zh-rTW/strings.xml"; do
++            sed -i -E 's#(<string name="srceng_app_name">)[^<]*(</string>)#\1Counter Prime\2#' "$f"
++          done
++          grep -n 'applicationId' "$L/app/build.gradle"
++          grep -rn 'srceng_app_name"' "$L/res/values"/strings.xml "$L/res/values-zh-rCN"/strings.xml "$L/res/values-zh-rTW"/strings.xml
++
++      - name: Regression tests
++        run: |
++          python3 android/csgo-launcher/tests/check_launcher_integration.py
++          python3 unittests/core_runtime_source_checks.py
++
++      - name: Install build dependencies
++        run: |
++          sudo apt-get update -qq
++          sudo apt-get install -y -qq \
++            libsdl2-dev libfreetype6-dev libopenal-dev libcurl4-openssl-dev \
++            libedit-dev libjpeg-dev libpng-dev libbz2-dev unzip
++
++      - name: Fetch NDK r20b
++        run: |
++          wget -q https://dl.google.com/android/repository/android-ndk-r20b-linux-x86_64.zip -O ndk.zip
++          . scripts/android-aarch64-common.sh
++          printf '%s  %s\n' "$ANDROID_NDK_R20B_SHA256" ndk.zip | sha256sum -c -
++          unzip -q ndk.zip
++          rm ndk.zip
++
++      - name: Build engine for arm64
++        env:
++          ANDROID_NDK_HOME: ${{ github.workspace }}/android-ndk-r20b
++          NDK_HOME: ${{ github.workspace }}/android-ndk-r20b
++        run: scripts/build-android-aarch64.sh
++
++      - uses: actions/setup-java@v4
++        with:
++          distribution: temurin
++          java-version: "21"
++
++      - name: Install Android SDK 35
++        run: sdkmanager --install "platforms;android-35" "build-tools;35.0.0"
++
++      - name: Package APK
++        env:
++          ANDROID_NDK_HOME: ${{ github.workspace }}/android-ndk-r20b
++          NDK_HOME: ${{ github.workspace }}/android-ndk-r20b
++          CSGO_VERSION_CODE: ${{ github.run_number }}
++          CSGO_VERSION_NAME: 0.1.0-counterprime.${{ github.run_number }}
++        run: scripts/build-apk-aarch64.sh
++
++      - name: Record checksum
++        run: sha256sum android/csgo-launcher/app/build/outputs/apk/debug/app-debug.apk
++
++      - name: Store Counter Prime APK
++        uses: actions/upload-artifact@v4
++        with:
++          name: counter-prime-${{ github.run_number }}-arm64-debug
++          path: android/csgo-launcher/app/build/outputs/apk/debug/app-debug.apk
++          if-no-files-found: error
++          retention-days: 14
+-- 
+2.43.0
+
